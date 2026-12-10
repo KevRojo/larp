@@ -39,11 +39,13 @@ pub struct Found {
     pub declined: bool,
     /// `LARP_NO_ADVISOR=1`, from the environment or the settings menu.
     pub advisor_off: bool,
+    /// The size that would be offered ([`size_for`] this card's VRAM).
+    pub target: u32,
 }
 
 /// Whether to ask (the module's comment).
 pub fn should_offer(found: Found) -> bool {
-    let small = matches!(found.heap, Some((mb, true)) if mb.is_none_or(|mb| mb < 1024));
+    let small = matches!(found.heap, Some((mb, true)) if mb.is_none_or(|mb| mb < found.target));
     found.removed_last_run && small && found.writes_only_ours && !found.declined && !found.advisor_off
 }
 
@@ -57,14 +59,16 @@ pub fn size_for(vram_mb: Option<u64>) -> u32 {
 }
 
 /// The dialog's text.
-pub fn question(mb: u32, now: Option<u32>) -> String {
+/// `exe` is the full path of the program that will be run as Administrator,
+/// so the user can check which binary the Windows prompt is for.
+pub fn question(mb: u32, now: Option<u32>, exe: &str) -> String {
     let now = now.map_or_else(|| "512 MiB (the driver's default)".to_owned(), |mb| format!("{mb} MiB"));
     format!(
         "The last run of larp ended with the GPU device removed (0x887A0005).\n\n\
          A common cause on NVIDIA is the driver's shader heap: larp.exe gets {now}.\n\n\
          Raise it to {mb} MiB? This adds larp.exe to the NVIDIA driver profile \
          \"Larp (shader heap)\". It changes nothing else, and Windows will ask \
-         for Administrator once.\n\n\
+         for Administrator once, to run:\n{exe}\n\n\
          Undo at any time: larp.exe nv-profile --remove\n\n\
          \"No\" is remembered and you will not be asked again."
     )
@@ -169,13 +173,16 @@ pub fn offer(heap: Option<(Option<u32>, bool)>, own: Option<String>) -> Option<(
     if !removed_last_run {
         return None;
     }
-    let declined_at = std::env::current_exe().ok()?.parent()?.join(DECLINED);
+    let exe = std::env::current_exe().ok()?;
+    let declined_at = exe.parent()?.join(DECLINED);
+    let mb = size_for(larp_gpu::nvidia_vram_mb());
     let found = Found {
         removed_last_run,
         heap,
         writes_only_ours: crate::nvprofile::writes_only_ours(),
         declined: declined_at.exists(),
         advisor_off: std::env::var("LARP_NO_ADVISOR").is_ok_and(|v| v.trim() == "1"),
+        target: mb,
     };
     if !should_offer(found) {
         if found.declined {
@@ -183,10 +190,9 @@ pub fn offer(heap: Option<(Option<u32>, bool)>, own: Option<String>) -> Option<(
         }
         return None;
     }
-    let mb = size_for(larp_gpu::nvidia_vram_mb());
     let now = heap.and_then(|(mb, _)| mb);
-    println!("nvidia         device removal last run, shader heap below 1024 MiB: asking the user to raise it to {mb} MiB");
-    if !dialog::ask(&question(mb, now)) {
+    println!("nvidia         device removal last run, shader heap below {mb} MiB: asking the user to raise it to {mb} MiB");
+    if !dialog::ask(&question(mb, now, &exe.display().to_string())) {
         if let Err(error) = std::fs::write(&declined_at, b"the shader heap offer was declined\n") {
             println!("nvidia         shader heap offer declined; could not remember it ({error})");
         } else {
@@ -213,6 +219,7 @@ mod tests {
             writes_only_ours: true,
             declined: false,
             advisor_off: false,
+            target: 1024,
         }
     }
 
@@ -232,6 +239,9 @@ mod tests {
         assert!(!should_offer(Found { heap: Some((Some(1024), true)), ..found() }));
         assert!(!should_offer(Found { heap: Some((Some(2048), true)), ..found() }));
         assert!(!should_offer(Found { heap: None, ..found() }));
+        // A big card is offered 2048: an owned 1024 is still below that.
+        assert!(should_offer(Found { heap: Some((Some(1024), true)), target: 2048, ..found() }));
+        assert!(!should_offer(Found { heap: Some((Some(2048), true)), target: 2048, ..found() }));
         // Read through another profile: not ours to judge.
         assert!(!should_offer(Found { heap: Some((None, false)), ..found() }));
     }
@@ -254,7 +264,8 @@ mod tests {
 
     #[test]
     fn the_question_says_what_changes_and_how_to_undo_it() {
-        let q = question(2048, None);
+        let q = question(2048, None, r"C:\Games\larp\larp.exe");
+        assert!(q.contains(r"C:\Games\larp\larp.exe"));
         assert!(q.contains("512 MiB (the driver's default)"));
         assert!(q.contains("2048 MiB"));
         assert!(q.contains("Larp (shader heap)"));
