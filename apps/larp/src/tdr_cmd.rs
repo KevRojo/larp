@@ -59,12 +59,27 @@ fn refused(name: &str, status: u32) -> anyhow::Error {
     }
 }
 
+/// `error`, saying which values were already `what` before it, so a failure
+/// on the second value does not hide that the first one changed.
+fn partly(error: anyhow::Error, done: &[&str], what: &str) -> anyhow::Error {
+    if done.is_empty() {
+        error
+    } else {
+        error.context(format!(
+            "{} was already {what}; check with `larp tdr`, undo with `larp tdr --reset`",
+            done.join(" and ")
+        ))
+    }
+}
+
 /// The `larp tdr` command.
 pub fn command(delay: Option<u32>, reset: bool) -> anyhow::Result<()> {
     let [level, now_delay, now_ddi] = tdr::read_values();
     if reset {
+        let mut done: Vec<&str> = Vec::new();
         for name in ["TdrDelay", "TdrDdiDelay"] {
-            tdr::delete_value(name).map_err(|s| refused(name, s))?;
+            tdr::delete_value(name).map_err(|s| partly(refused(name, s), &done, "removed"))?;
+            done.push(name);
         }
         println!("TdrDelay and TdrDdiDelay removed (Windows' defaults: 2 s and 5 s).");
         println!("Restart Windows for it to take effect.");
@@ -87,9 +102,11 @@ pub fn command(delay: Option<u32>, reset: bool) -> anyhow::Result<()> {
         );
         return Ok(());
     }
+    let mut done: Vec<&str> = Vec::new();
     for (name, value) in [("TdrDelay", new_delay), ("TdrDdiDelay", new_ddi)] {
         if let Some(value) = value {
-            tdr::set_value(name, value).map_err(|s| refused(name, s))?;
+            tdr::set_value(name, value).map_err(|s| partly(refused(name, s), &done, "set"))?;
+            done.push(name);
         }
     }
     let [_, after_delay, after_ddi] = tdr::read_values();
@@ -136,5 +153,15 @@ mod tests {
         // --delay 5 raises TdrDelay but leaves an unset TdrDdiDelay at 5 s.
         assert_eq!(raises(5, None, None), [Some(5), None]);
         assert_eq!(raises(5, None, Some(3)), [Some(5), Some(5)]);
+    }
+
+    #[test]
+    fn a_failure_after_a_change_names_what_already_changed() {
+        let first = partly(anyhow::anyhow!("TdrDelay: refused"), &[], "set");
+        assert_eq!(format!("{first:#}"), "TdrDelay: refused");
+        let second = partly(anyhow::anyhow!("TdrDdiDelay: refused"), &["TdrDelay"], "set");
+        let said = format!("{second:#}");
+        assert!(said.contains("TdrDelay was already set"), "{said}");
+        assert!(said.contains("TdrDdiDelay: refused"), "{said}");
     }
 }
