@@ -181,7 +181,7 @@ pub fn offer(heap: Option<(Option<u32>, bool)>, own: Option<String>) -> Option<(
         heap,
         writes_only_ours: crate::nvprofile::writes_only_ours(),
         declined: declined_at.exists(),
-        advisor_off: std::env::var("LARP_NO_ADVISOR").is_ok_and(|v| v.trim() == "1"),
+        advisor_off: advisor_off(ADVISOR_OFF_VAR),
         target: mb,
     };
     if !should_offer(found) {
@@ -206,6 +206,16 @@ pub fn offer(heap: Option<(Option<u32>, bool)>, own: Option<String>) -> Option<(
     println!("nvidia         shader heap offer: {}", text.lines().next().unwrap_or_default());
     dialog::tell(&text);
     after
+}
+
+/// The switch that turns the advisor off, and with it this offer.
+const ADVISOR_OFF_VAR: &str = "LARP_NO_ADVISOR";
+
+/// Whether the advisor switch `name` is on, read with the shared switch
+/// words (`1`, `on`, `true`, `yes`, any case) so this gate agrees with the
+/// settings menu.
+fn advisor_off(name: &str) -> bool {
+    larp_core::switch::on(name)
 }
 
 #[cfg(test)]
@@ -295,5 +305,22 @@ mod tests {
         assert!(!result_text(2048, Outcome::Unverified).contains("Nothing was changed"));
         assert!(result_text(2048, Outcome::Unverified).contains("could not be read back"));
         assert!(result_text(1024, Outcome::Refused).contains("--mb 1024"));
+    }
+
+    #[test]
+    fn advisor_off_reads_every_switch_on_word() {
+        for (i, value) in ["1", "on", "true", "yes", "ON", "True", " yes "].iter().enumerate() {
+            let name = format!("LARP_TEST_NVHEAP_ADVISOR_ON_{i}");
+            // SAFETY: a variable name only this test uses.
+            unsafe { std::env::set_var(&name, value) };
+            assert!(advisor_off(&name), "{value:?} should turn the advisor off");
+        }
+        for (i, value) in ["0", "off", "false", "no", ""].iter().enumerate() {
+            let name = format!("LARP_TEST_NVHEAP_ADVISOR_OFF_{i}");
+            // SAFETY: a variable name only this test uses.
+            unsafe { std::env::set_var(&name, value) };
+            assert!(!advisor_off(&name), "{value:?} should leave the advisor on");
+        }
+        assert!(!advisor_off("LARP_TEST_NVHEAP_ADVISOR_UNSET"));
     }
 }
